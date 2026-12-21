@@ -21,9 +21,29 @@
 npm run cli -- reply --run PARENT_RUN_ID --user USER_ID --case reply.json --live
 ```
 
-`reply` 与 `operationId` 必填。省略 resumeText/constraints 表示继承；传空字符串明确清空简历，constraints 对象为完整替换而非局部合并，`{}` 会清空旧的显式条件并应用默认值。父任务的用户、会话、架构和审批要求保持；不能借回复文件切换身份或把新事实写成已批准记忆。
+`reply` 与 `operationId` 必填。省略 resumeText 表示继承简历，同时省略 constraints 和 constraintPatch 表示继承全部条件；传空字符串明确清空简历，constraints 对象为完整替换而非局部合并，`{}` 会清空旧的显式条件并应用默认值。父任务的用户、会话、架构和审批要求保持；不能借回复文件切换身份或把新事实写成已批准记忆。
 
 同一用户的 operationId 只能对应同一父任务与规范化内容。重试返回原子任务，不能创建第二个；完成或等待审批的子任务由 CLI 直接返回，未完成的子任务沿原执行/租约机制继续。内容或父任务不同会拒绝。同一父任务的另一个新回复不能越过已创建的最新子任务，避免旧分支悄悄覆盖当前输入。
+
+## 只变更部分求职条件
+
+当用户只改城市时，调用方可提交 `constraintPatch`。从同一父任务读取 `inputVersion`（历史缺省为 0）和 `constraintVersion`。下面假设它们分别为 0、1。若之前要求成都、双休、最低月薪 10000 元，执行后仅城市变成深圳。
+
+```json
+{
+  "operationId": "change-city-01",
+  "reply": "只改看深圳，其他条件不变。",
+  "constraintPatch": {
+    "expectedInputVersion": 0,
+    "expectedConstraintVersion": 1,
+    "set": { "cities": ["深圳"] }
+  }
+}
+```
+
+- `set` 按字段覆盖，数组整项替换。未提及的字段继承父任务。`unset` 是要移除的字段名列表。例如取消双休限制用 `"unset": ["weekendsOff"]`。写入 false 则要求岗位明确为非双休。移除城市或技能恢复空列表，移除路径策略恢复 balanced。
+- 两种版本分别防止基于旧回复和旧筛选条件编辑。拒绝空修改、未知字段、重复移除、同一字段同时写入和移除、非法值和版本不符。完整 `constraints` 与 `constraintPatch` 互斥。只写自然语言不会自动改筛选条件，调用方需先确认变更范围。
+- 在父任务的授权范围内合成完整条件后再校验和计算请求哈希。新操作仍受最新父任务和事务约束。重试以同一父任务、操作 ID 和规范化后的完整内容为准。历史沿用完整快照和原始回复，不另存补丁指令，`constraintsReplaced` 为 true。
 
 ## 状态与来源
 

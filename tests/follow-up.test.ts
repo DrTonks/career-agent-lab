@@ -5,7 +5,8 @@ import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { Store } from "../src/storage.js";
 import { Runtime } from "../src/runtime.js";
-import { Knowledge } from "../src/retrieval.js";
+import { Knowledge, jobConstraintCheck } from "../src/retrieval.js";
+import { conversationInputs } from "../src/conversation-inputs.js";
 import { loadDataset } from "../src/data.js";
 import { ROOT } from "../src/config.js";
 import { ReplayProvider } from "../src/providers.js";
@@ -222,6 +223,142 @@ for (const architecture of ["multi-agent", "skills"] as const) {
     }
   });
 }
+
+test("changing only the city retains salary and weekend filters through replay and input history", () => {
+  const store = new Store(":memory:");
+  try {
+    const rt = engine(store);
+    const p = rt.create({
+      ...input,
+      constraints: {
+        cities: ["成都"],
+        minMonthlySalary: 10000,
+        weekendsOff: true,
+        skills: ["Vue"],
+        pathMode: "transfer",
+      },
+    });
+    store.update(p.id, { status: "partial" });
+    const change = {
+      operationId: "move-city",
+      reply: "只改看深圳。",
+      constraintPatch: {
+        expectedInputVersion: p.inputVersion,
+        expectedConstraintVersion: p.constraintVersion,
+        set: { cities: ["深圳"] },
+      },
+    };
+    const send = () => rt.reply(p.id, input.userId, change);
+    const child = send();
+    assert.deepEqual(child.request.constraints, {
+      ...p.request.constraints,
+      cities: ["深圳"],
+    });
+    assert.deepEqual(store.run(p.id).request.constraints.cities, ["成都"]);
+    assert.equal(child.constraintVersion, p.constraintVersion + 1);
+    const job = {
+      ...knowledge.data.jobs[0]!,
+      city: "深圳",
+      weekendsOff: true,
+      salaryMin: 12000,
+    };
+    const check = (values: Partial<(typeof knowledge.data.jobs)[number]>) =>
+      jobConstraintCheck({ ...job, ...values }, child.request.constraints);
+    assert.equal(check({}).eligible, true);
+    assert.deepEqual(check({ city: "成都" }).violations, ["city"]);
+    assert.deepEqual(check({ salaryMin: 8000 }).violations, ["salary"]);
+    assert.deepEqual(check({ weekendsOff: false }).violations, ["weekendsOff"]);
+    assert.deepEqual(check({ weekendsOff: null }).unknowns, ["weekendsOff"]);
+    assert.equal(check({ weekendsOff: null }).eligible, false);
+    assert.equal(send().id, child.id);
+    assert.throws(
+      () =>
+        rt.reply(p.id, input.userId, {
+          ...change,
+          constraintPatch: {
+            ...change.constraintPatch,
+            set: { cities: ["西安"] },
+          },
+        }),
+      /already used/,
+    );
+    assert.throws(
+      () => rt.reply(p.id, input.userId, { ...change, operationId: "late" }),
+      /latest/,
+    );
+    store.update(child.id, { status: "partial" });
+    const next = rt.reply(child.id, input.userId, {
+      operationId: "relax",
+      reply: "取消双休要求，清空技能。经验为零，最低月薪改成零。",
+      constraintPatch: {
+        expectedInputVersion: child.inputVersion,
+        expectedConstraintVersion: child.constraintVersion,
+        set: { experienceYears: 0, minMonthlySalary: 0 },
+        unset: ["weekendsOff", "skills"],
+      },
+    });
+    assert.deepEqual(next.request.constraints, {
+      cities: ["深圳"],
+      minMonthlySalary: 0,
+      experienceYears: 0,
+      skills: [],
+      pathMode: "transfer",
+    });
+    assert.equal(send().id, child.id);
+    assert.deepEqual(
+      conversationInputs(store.db, next.id, input.userId).turns.map(
+        (t) => t.text,
+      ),
+      [input.request, change.reply, next.request.request],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("constraint patches reject invalid and stale edits without consuming a revision or operation ID", () => {
+  const store = new Store(":memory:");
+  try {
+    const rt = engine(store);
+    const p = rt.create(input);
+    store.update(p.id, { status: "partial" });
+    const version = {
+      expectedInputVersion: p.inputVersion,
+      expectedConstraintVersion: p.constraintVersion,
+    };
+    const valid = { ...version, set: { weekendsOff: false } };
+    const edit = (constraintPatch: unknown) => ({
+      ...command,
+      constraintPatch,
+    });
+    const send = (patch: unknown) => rt.reply(p.id, input.userId, edit(patch));
+    assert.throws(() => rt.reply(p.id, "other", edit(valid)), /not owned/);
+    assert.throws(() =>
+      rt.reply(p.id, input.userId, { ...edit(valid), constraints: {} }),
+    );
+    for (const patch of [
+      version,
+      { set: valid.set },
+      { ...valid, expectedInputVersion: 1 },
+      { ...valid, expectedConstraintVersion: 0 },
+      { ...valid, unset: ["weekendsOff"] },
+      { ...valid, unset: ["cities", "cities"] },
+      { ...valid, unset: ["identity"] },
+      { ...version, set: { issuer: "other" } },
+      { ...version, set: { cities: "成都" } },
+      { ...version, set: { minMonthlySalary: -1 } },
+      { ...version, set: { weekendsOff: null } },
+      { ...version, set: { weekendsOff: undefined } },
+      { ...valid, extra: true },
+    ])
+      assert.throws(() => send(patch), JSON.stringify(patch));
+    assert.equal(store.inputVersion(input.userId, input.conversationId), 0);
+    assert.equal(store.listRuns(input.userId).length, 1);
+    assert.equal(send(valid).request.constraints.weekendsOff, false);
+  } finally {
+    store.close();
+  }
+});
 
 test("reply contract distinguishes replacement from omission and accepts history beyond the per-message limit without identity injection", () => {
   const s = new Store(":memory:");

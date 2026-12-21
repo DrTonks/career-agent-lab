@@ -16,7 +16,6 @@ import {
   Artifact,
   Evidence,
   ExpertResult,
-  FollowUp,
   Message,
   ModelProvider,
   ModelReply,
@@ -59,7 +58,11 @@ import {
 } from "./failures.js";
 import { historicalReviewArtifacts } from "./historical-review.js";
 import { profileFacts } from "./artifact-reuse.js";
-import { continuationContext, followUpInput } from "./follow-up.js";
+import {
+  continuationContext,
+  followUpInput,
+  resolveFollowUp,
+} from "./follow-up.js";
 import {
   InputHistoryTools,
   HistoryList,
@@ -814,7 +817,9 @@ export class Runtime {
     return this.store.createExecution(run, this.creationMetadata(run));
   }
   reply(parentId: string, userId: string, input: unknown): RunRecord {
-    const command = FollowUp.parse(input);
+    const command = resolveFollowUp(input, () =>
+      this.store.run(parentId, userId),
+    );
     return this.store.followUp(
       userId,
       parentId,

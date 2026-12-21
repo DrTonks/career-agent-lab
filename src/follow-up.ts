@@ -1,12 +1,55 @@
+import { z } from "zod";
 import { hash } from "./config.js";
 import {
   Request,
   type Artifact,
   type Continuation,
-  type FollowUp,
+  FollowUp,
+  Constraints,
   type Role,
   type RunRecord,
 } from "./contracts.js";
+
+// Keep the existing replacement protocol as the only persisted representation.
+// Parsing a partial Constraints object directly would materialize array defaults.
+const constraintKey = Constraints.keyof();
+const PatchReply = FollowUp.omit({ constraints: true }).extend({
+  constraintPatch: z.strictObject({
+    expectedInputVersion: z.int().nonnegative(),
+    expectedConstraintVersion: z.int().nonnegative(),
+    set: z.partialRecord(constraintKey, z.unknown()).optional(),
+    unset: z.array(constraintKey).optional(),
+  }),
+});
+
+/** Resolve against the specified immutable, owned parent, never a newer run. */
+export function resolveFollowUp(
+  input: unknown,
+  readParent: () => RunRecord,
+): FollowUp {
+  if (!input || typeof input !== "object" || !("constraintPatch" in input))
+    return FollowUp.parse(input);
+  const { constraintPatch: patch, ...reply } = PatchReply.parse(input);
+  const { set = {}, unset = [] } = patch;
+  if (!Object.keys(set).length && !unset.length)
+    throw Error("Empty constraint patch");
+  if (
+    new Set(unset).size !== unset.length ||
+    unset.some((key) => Object.hasOwn(set, key))
+  )
+    throw Error("Duplicate or conflicting constraint changes");
+  if (Object.values(set).some((value) => value == null))
+    throw Error("Use unset to remove a constraint");
+  const parent = readParent();
+  if (
+    patch.expectedInputVersion !== (parent.inputVersion ?? 0) ||
+    patch.expectedConstraintVersion !== parent.constraintVersion
+  )
+    throw Error("Constraint patch version mismatch");
+  const merged = { ...parent.request.constraints, ...set };
+  for (const key of unset) delete merged[key];
+  return FollowUp.parse({ ...reply, constraints: merged });
+}
 
 /** Only user-origin text is carried into the next readable request source. */
 export function followUpInput(
