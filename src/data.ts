@@ -11,6 +11,7 @@ import {
   Roles,
 } from "./contracts.js";
 import { hash, readJson } from "./config.js";
+import { mentionsSkill } from "./skill-mention.js";
 
 export const clean = (s: unknown) =>
   String(s ?? "")
@@ -219,7 +220,7 @@ export function importLegacy(root: string, output: string, bundle: string) {
         educationRank(clean(j.education)) ?? extracted.educationRank,
       experienceMin: experience(clean(j.experience)) ?? extracted.experienceMin,
       weekendsOff: weekend(jd),
-      skills: vocab.filter((s) => jd.toLowerCase().includes(s.toLowerCase())),
+      skills: vocab.filter((s) => mentionsSkill(jd, s)),
       raw: {
         educationSource: clean(j.education) || extracted.educationSpan,
         experienceSource: clean(j.experience) || extracted.experienceSpan,

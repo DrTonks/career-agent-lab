@@ -2,6 +2,7 @@ import { z } from "zod";
 import { Artifact, Dimensions } from "./contracts.js";
 import { hash } from "./config.js";
 import { supportsQuote } from "./evidence.js";
+import { mentionsSkill } from "./skill-mention.js";
 
 /** Project only resume-supported profile fields; never carry old goal advice. */
 export function profileFacts(
@@ -55,7 +56,7 @@ export function profileFacts(
         "保留同一简历已核验的画像事实与描述性分数；旧目标建议和岗位结论未沿用。",
       evidenceIds,
       unknowns: [
-        "技能词和评分引用不是事实全集；判断缺失前须读取当前简历。原文旧偏好不是本轮约束，当前职业目标需重新判断",
+        "技能名仅表示原文提及，须阅读上下文核对否定表述和本人经历。判断缺失前须读取当前简历。原文旧偏好不是本轮约束，当前职业目标需重新判断",
       ],
       conflicts: [],
       nextActions: ["依据当前约束重新匹配岗位和路径"],
@@ -66,14 +67,10 @@ export function profileFacts(
             supported.has(d) ? parsed.data.scores[d] : null,
           ]),
         ),
-        skills: parsed.data.skills.filter(
-          (s) =>
-            s.trim() &&
-            published.some((e) =>
-              (e.readTexts ?? [e.text]).some((text) =>
-                text.toLowerCase().includes(s.toLowerCase()),
-              ),
-            ),
+        skills: parsed.data.skills.filter((s) =>
+          published.some((e) =>
+            (e.readTexts ?? [e.text]).some((text) => mentionsSkill(text, s)),
+          ),
         ),
         evidence: citations,
         scoringVersion:

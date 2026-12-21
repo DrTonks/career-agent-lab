@@ -10,6 +10,7 @@ import { Runtime } from "../src/runtime.js";
 import { Knowledge } from "../src/retrieval.js";
 import { loadDataset } from "../src/data.js";
 import { ReplayProvider } from "../src/providers.js";
+import { mentionsSkill } from "../src/skill-mention.js";
 const resumeText = "使用 Vue 完成网页项目。";
 const a: Artifact = {
   id: "prior:profile",
@@ -47,6 +48,42 @@ const a: Artifact = {
     },
   ],
 };
+test("skill mentions respect token boundaries, punctuation and common versions", () => {
+  for (const [text, skill] of [
+    ["JavaScript", "Java"],
+    ["Django", "Go"],
+    ["MySQL", "SQL"],
+    ["C++17/C#", "C"],
+    ["Vue3D", "Vue"],
+    ["java_client", "Java"],
+    ["C++Builder", "C++"],
+    ["技能", " "],
+  ] as const)
+    assert.equal(mentionsSkill(text, skill), false, text);
+  for (const [text, skill] of [
+    ["熟悉JavaScript和ＪＡＶＡ１７开发", "java"],
+    ["C++17", "C++"],
+    ["熟悉C#开发", "c#"],
+    ["熟悉Vue3、Python3.12", "Vue"],
+    ["使用Python3.12编程", "Python"],
+    ["Node.js / Go", "Node.js"],
+    ["具备数据分析能力", "数据分析"],
+  ] as const)
+    assert.equal(mentionsSkill(text, skill), true, text);
+});
+
+test("reusing a JavaScript resume never adds Java from a substring", () => {
+  const source = structuredClone(a);
+  const text = "使用 JavaScript 和 Vue 完成网页项目。";
+  source.publishedEvidence![0]!.text = text;
+  source.publishedEvidence![0]!.version = hash(text);
+  source.result.artifact.skills = ["Java", "JavaScript", "Vue"];
+  assert.deepEqual(profileFacts(source, text)!.result.artifact.skills, [
+    "JavaScript",
+    "Vue",
+  ]);
+});
+
 test("profile reuse strips goal advice and preserves only resume-supported fields with provenance", () => {
   const projected = profileFacts(a, resumeText)!;
   assert.ok(projected);
