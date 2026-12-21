@@ -64,6 +64,47 @@ test("suspending a disputed claim pauses credit even when the reply omits the ke
     "uncertain",
   );
 });
+test("choosing a skill response requires an exact user answer and cannot confirm adjacent labels", () => {
+  const yes = "我确认本人用过 JavaScript。";
+  assert.equal(check("JavaScript", "", yes).reason, "user_confirmed");
+  assert.equal(check("Java", "", yes).reason, "no_evidence");
+  assert.notEqual(check("JavaScript", yes).reason, "user_confirmed");
+  assert.notEqual(check("JavaScript", "", "例如：" + yes).state, "supported");
+  assert.equal(
+    check(
+      "React",
+      "我用 React 写了前端",
+      "其实用的是 Vue，简历里 React 写串了。",
+    ).state,
+    "uncertain",
+  );
+});
+test("a later sentence can withdraw a denial without reviving the prior claim", () => {
+  const resume = "我用 Vue 开发系统。";
+  const retract = check(
+    "Vue",
+    resume,
+    "我没用过 Vue。记不清了，先把那句收回。",
+  );
+  assert.equal(retract.state, "uncertain");
+  assert.equal(retract.reason, "withdrawn");
+  const qualified = check(
+    "Vue",
+    "我没用过 Vue。",
+    "之前说没用过 Vue 可能不准。先收回那句。",
+  );
+  assert.equal(qualified.reason, "withdrawn");
+  assert.equal(qualified.sourceId, "reply-0");
+  assert.equal(qualified.replacesSourceId, "resume");
+  assert.equal(
+    check("Vue", resume, "我没用过 Vue。撤回那句城市限制。").state,
+    "denied",
+  );
+  assert.equal(
+    check("Vue", resume, "我没用过 Vue。撤回那句 Java 描述。").state,
+    "denied",
+  );
+});
 test("new evidence can withdraw, contradict or explicitly correct a skill claim", () => {
   const text = "我使用 Java 编写接口。我用 Vue 实现了表单。";
   const correction = "更正，Java 接口是队友开发的。";

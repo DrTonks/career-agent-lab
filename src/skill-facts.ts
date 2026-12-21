@@ -9,6 +9,9 @@ export interface SkillSource {
 }
 type Reason =
   | "personal_action"
+  | "user_confirmed"
+  | "user_denied"
+  | "user_deferred"
   | "explicit_denial"
   | "other_actor"
   | "learning"
@@ -30,7 +33,7 @@ export interface SkillFact {
 }
 export const skillKey = (s: string) => s.trim().normalize("NFKC").toLowerCase();
 const correction =
-  /更正|纠正|说错|写错|改口|澄清|实际[上是]|其实|后来|现在|重新确认|核对过|核实过|这(?:周|学期|个月)|最近|上(?:周|个月|学期)|新项目|\b(?:correction|actually|now)\b/i;
+  /更正|纠正|说错|写错|记错|写串|记混|弄混|弄错|写反|改口|澄清|实际[上是]|其实|后来|现在|重新确认|核对过|核实过|这(?:周|学期|个月)|最近|上(?:周|个月|学期)|新项目|\b(?:correction|actually|now)\b/i;
 const withdrawal =
   /撤回|收回|撤销|作废|不算数|不(?:要|再|能)算|别算|不能确认|先别作为|暂不采信|都搁置|算错了|\bretract\b/i;
 const other =
@@ -86,6 +89,30 @@ function stateOf(reason: Reason): SkillFact["state"] {
       : "uncertain";
 }
 
+/** A proposed question has no effect. Only a whole original user message
+ * can select an answer. Never interpret a pasted answer list as a selection. */
+export function skillQuestion(skill: string) {
+  if (!/^[\p{L}\p{N}_.+#() /-]{1,64}$/u.test(skill)) return null;
+  return {
+    skill,
+    question: `你本人实际用过 ${skill} 吗？`,
+    replies: {
+      yes: `我确认本人用过 ${skill}。`,
+      no: `我确认本人没用过 ${skill}。`,
+      defer: `我暂时不确认 ${skill} 的使用经历。`,
+    },
+  };
+}
+
+function directAnswer(text: string, skill: string) {
+  if (text.length > 120) return;
+  const options = skillQuestion(skill)?.replies;
+  if (!options) return;
+  const key = skillKey(text).replace(/[。.]+$/u, "");
+  for (const choice of ["yes", "no", "defer"] as const)
+    if (key === skillKey(options[choice]).slice(0, -1)) return choice;
+}
+
 /** Recompute for the immutable snapshot. A later bare keyword never upgrades
  * an old denial. A vague reattribution pauses credit pending clarification. */
 export function assessSkill(
@@ -94,6 +121,30 @@ export function assessSkill(
 ): SkillFact {
   let fact: SkillFact = { skill, state: "uncertain", reason: "no_evidence" };
   for (const source of sources) {
+    const answer =
+      source.kind === "request" ? directAnswer(source.text, skill) : undefined;
+    if (answer) {
+      fact = {
+        skill,
+        state:
+          answer === "yes"
+            ? "supported"
+            : answer === "no"
+              ? "denied"
+              : "uncertain",
+        reason:
+          answer === "yes"
+            ? "user_confirmed"
+            : answer === "no"
+              ? "user_denied"
+              : "user_deferred",
+        sourceId: source.sourceId,
+        offset: 0,
+        length: source.text.length,
+        ...(fact.sourceId ? { replacesSourceId: fact.sourceId } : {}),
+      };
+      continue;
+    }
     const named = mentionsSkill(source.text, skill);
     const reassign =
       !/[A-Za-z]/.test(source.text.normalize("NFKC")) &&
@@ -108,6 +159,7 @@ export function assessSkill(
       !(source.kind === "request" && fact.state !== "uncertain" && reassign)
     )
       continue;
+    let mentionedEarlier = false;
     for (const match of source.text
       .replace(/\.(?=\s|$)/gu, "。")
       .matchAll(/[^。；;!！?？\r\n]+[?？]?/gu)) {
@@ -115,7 +167,29 @@ export function assessSkill(
         match.index,
         match.index + match[0].length,
       );
-      if (named && !mentionsSkill(sentence, skill)) continue;
+      // A reference back to an earlier sentence in this message can rescind
+      // a denial as well as a positive claim. Never turn it into a new claim.
+      if (named && !mentionsSkill(sentence, skill)) {
+        if (
+          source.kind === "request" &&
+          mentionedEarlier &&
+          /那句|这句|上述|刚才的说法|前面的说法|前述/.test(sentence) &&
+          withdrawal.test(sentence) &&
+          !/[A-Za-z]|城市|薪资|双休|工作地点/.test(sentence.normalize("NFKC"))
+        )
+          fact = {
+            ...fact,
+            ...(fact.sourceId && fact.sourceId !== source.sourceId
+              ? { replacesSourceId: fact.sourceId }
+              : {}),
+            sourceId: source.sourceId,
+            state: "uncertain",
+            reason: "withdrawn",
+            offset: match.index,
+            length: match[0].length,
+          };
+        continue;
+      }
       if (
         !named &&
         !(
@@ -125,6 +199,7 @@ export function assessSkill(
         )
       )
         continue;
+      if (named) mentionedEarlier = true;
       let reason: Reason = named
         ? observation(sentence, skill, source.kind === "resume")
         : "unresolved_correction";
@@ -136,7 +211,7 @@ export function assessSkill(
             reason === "learning" ||
             reason === "other_actor") &&
           !revision &&
-          fact.state !== "uncertain"
+          (fact.state !== "uncertain" || fact.reason === "user_deferred")
         )
           continue;
         if (

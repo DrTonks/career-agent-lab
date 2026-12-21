@@ -20,6 +20,7 @@ import { Knowledge, jobConstraintCheck } from "./retrieval.js";
 import { hash } from "./config.js";
 import {
   assessSkill,
+  skillQuestion,
   skillKey,
   type SkillSource,
   type SkillFact,
@@ -839,7 +840,7 @@ export class DomainTools {
         },
         jobs_check: {
           description:
-            "Check hard constraints and personal practice for skills on authorized jobs. observedSkills are suggestions only. missingSkills requires explicit denial, unverifiedSkills needs clarification. Read original user evidence before citing. Use jobId values from jobs_search; job:<id> is also accepted.",
+            "Check hard constraints and personal practice for skills on authorized jobs. observedSkills are suggestions only. missingSkills requires explicit denial. suggestedClarification may be put to the user. Only actual user replies count. Read original user evidence before citing. Use jobId values from jobs_search; job:<id> is also accepted.",
           schema: z
             .object({
               jobIds: z.array(z.string()).min(1).max(15),
@@ -868,7 +869,33 @@ export class DomainTools {
                 },
               ]),
             );
+            // Suggest at most one clarification per check. Do not prompt about
+            // unmentioned skills, repeat a deferral, or broaden job eligibility.
+            const checks = jobs.map((job) =>
+              jobConstraintCheck(job, run.request.constraints),
+            );
+            const eligibleSkills = jobs
+              .filter((_, i) => checks[i]!.eligible)
+              .map((j) => new Set(j.skills.map(skillKey)));
+            const questions = [...facts]
+              .filter(
+                ([, f]) =>
+                  f.state === "uncertain" &&
+                  ![
+                    "no_evidence",
+                    "withdrawn",
+                    "user_deferred",
+                    "hypothetical",
+                  ].includes(f.reason),
+              )
+              .map(([key, f]) => ({
+                prompt: skillQuestion(f.skill),
+                affected: eligibleSkills.filter((s) => s.has(key)).length,
+              }))
+              .filter((x) => x.prompt && x.affected > 0)
+              .sort((a, b) => b.affected - a.affected);
             return {
+              suggestedClarification: questions[0]?.prompt ?? null,
               dataScope: {
                 source: knowledge.data.source,
                 recruitmentStatus:
@@ -879,7 +906,7 @@ export class DomainTools {
               skillFacts: [...facts.values()],
               interpretation:
                 "Snapshot calculation only. Read the original source before citing. Supported means reported practice, not proficiency. Unknown or unverified is not a gap.",
-              results: jobs.map((job) => {
+              results: jobs.map((job, index) => {
                 const byState = (state: SkillFact["state"]) =>
                   job.skills.filter(
                     (s) => facts.get(skillKey(s))?.state === state,
@@ -887,7 +914,7 @@ export class DomainTools {
                 const matches = byState("supported");
                 return {
                   id: job.id,
-                  ...jobConstraintCheck(job, run.request.constraints),
+                  ...checks[index]!,
                   matchedSkills: matches,
                   missingSkills: byState("denied"),
                   unverifiedSkills: byState("uncertain"),

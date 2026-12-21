@@ -56,6 +56,10 @@ npm run cli -- reply --run PARENT_RUN_ID --user USER_ID --case reply.json --live
 
 这是有限的中英文规则。无法可靠解析跨句代词、任意别名或混合主体。遇到可能针对多项技能的无名撤回，会保守地暂停相关旧结论，仍应向用户核实具体分工。关键回归见[技能判断](../../tests/skill-facts.test.ts)和[工具与追问链集成测试](../../tests/skill-integration.test.ts)。
 
+### 请用户确认一项技能
+
+`jobs_check.suggestedClarification` 最多给出一个问题，优先考虑影响较多合格岗位的待核实技能。调用方可以把 `question` 及 `replies` 里的三个选项展示给用户，将用户实际选择的那一条作为下一轮 `reply` 原文。完全匹配的单条回复分别记为 `user_confirmed`、`user_denied` 或 `user_deferred`。例如用户单独回复“我确认本人用过 Vue。”时记录自述确认。选项列表本身没有执行权限。暂缓后不重复建议同一问题，用户后续仍可以改正。手写的其他回复仍走普通文本判定，不承诺识别任意指代。这一步不自动更改长期记忆。
+
 ## 状态与来源
 
 续接会持久化父任务 ID、操作 ID、父输入哈希、当前输入哈希、原始回复、材料替换标志，以及父专家已发布的未知项和 user_input 协作问题。快照有独立哈希；规划、专家执行及恢复验证其一致性。

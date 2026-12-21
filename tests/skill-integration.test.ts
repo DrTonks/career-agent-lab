@@ -127,6 +127,51 @@ test("a denial survives a city change and identical resume upload, then a source
   }
 });
 
+test("a suggested clarification has no effect until the user replies and can be revised", async () => {
+  const f = fixture();
+  try {
+    const first = f.create("我正在学 Vue，试着看组件文档。");
+    const ask = async (r: RunRecord) => {
+      const t = f.tools("match", r);
+      await t.invoke(
+        "knowledge_read",
+        { id: "job:" + job, maxChars: 6000 },
+        "read-job",
+      );
+      return (await t.invoke(
+        "jobs_check",
+        { jobIds: [job], observedSkills: ["Vue"] },
+        "check",
+      )) as {
+        suggestedClarification: null | {
+          skill: string;
+          replies: { yes: string; no: string; defer: string };
+        };
+        skillFacts: { skill: string; reason: string }[];
+        results: { matchedSkills: string[] }[];
+      };
+    };
+    const original = await ask(first);
+    const q = original.suggestedClarification!;
+    assert.equal(q.skill, "Vue");
+    assert.deepEqual(original.results[0]!.matchedSkills, []);
+    const later = f.reply(first, q.replies.defer);
+    assert.equal((await ask(later)).suggestedClarification, null);
+    const yes = f.reply(later, q.replies.yes);
+    assert.deepEqual((await ask(yes)).results[0]!.matchedSkills, ["Vue"]);
+    const no = f.reply(yes, q.replies.no);
+    const corrected = await ask(no);
+    assert.deepEqual(corrected.results[0]!.matchedSkills, []);
+    assert.equal(
+      corrected.skillFacts.find((x) => x.skill === "Vue")?.reason,
+      "user_denied",
+    );
+    assert.equal(f.store.memoryHeads("u").length, 0);
+  } finally {
+    f.store.close();
+  }
+});
+
 test("a scoped correction survives a tool cache and a neutral follow-up without changing the original run", async () => {
   const f = fixture();
   try {
