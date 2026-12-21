@@ -30,12 +30,13 @@ export interface SkillFact {
 }
 export const skillKey = (s: string) => s.trim().normalize("NFKC").toLowerCase();
 const correction =
-  /更正|纠正|说错|写错|改口|澄清|实际[上是]|其实|后来|现在|重新确认|核对过|核实过|这(?:周|学期|个月)|最近|新项目|\b(?:correction|actually|now)\b/i;
-const withdrawal = /撤回|收回|撤销|作废|不算数|不要再算|\bretract\b/i;
+  /更正|纠正|说错|写错|改口|澄清|实际[上是]|其实|后来|现在|重新确认|核对过|核实过|这(?:周|学期|个月)|最近|上(?:周|个月|学期)|新项目|\b(?:correction|actually|now)\b/i;
+const withdrawal =
+  /撤回|收回|撤销|作废|不算数|不(?:要|再|能)算|别算|不能确认|先别作为|暂不采信|都搁置|算错了|\bretract\b/i;
 const other =
-  /队友|同事|同学|伙伴|组员|导师|老师|别人|他人|其他人|团队|小组|我们|他们|她们|(?:^|由|是)[他她](?:用|使用|开发|做|负责)|\b(?:we|team|teammate|colleague|classmate|they|he|she)\b/i;
+  /队友|同事|同学|合作者|搭档|室友|我姐|我哥|亲属|师兄|师姐|伙伴|组员|导师|老师|别人|他人|其他人|团队|小组|我们|他们|她们|(?:^|由|是)[他她](?:用|使用|开发|做|负责)|\b(?:we|team|teammate|colleague|classmate|they|he|she)\b/i;
 const personal =
-  /^(?:但|而|至于|其实|实际[上是]?|现在|后来|当时|的确|确实|是|由|之前|这次|这学期|这个月|这周|最近|目前|不过|[ \t])*(?:我(?!们|的(?:同学|队友|同事|导师|团队))|本人|自己|个人独立|独立|亲自|I\b)/i;
+  /^(?:但|而|至于|其实|实际[上是]?|现在|后来|当时|的确|确实|是|由|之前|这次|上周|上个月|上学期|这学期|这个月|这周|最近|目前|不过|[ \t])*(?:我(?!们|的(?:同学|队友|同事|导师|团队))|本人|自己|个人独立|独立|亲自|I\b)/i;
 const nonAssertion =
   /[?？]|示例|引用|原话|例如|比如|假设|如果|模板|要求|招聘|岗位描述|引述|能否|是否|请问|计划|准备|希望|打算|想学|想用|想尝试|简历写成|[“”「」"]|\b(?:if|example|plan to|want to|job requires)\b/i;
 const denial =
@@ -43,7 +44,7 @@ const denial =
 const learning =
   /正在学|在学|学习中|刚学|初学|入门中|只(?:是)?(?:学|看|听|了解)|仅(?:仅)?(?:学|看|听|了解)|跟着教程|还在看|\b(?:learning|studying|tutorial)\b/i;
 const action =
-  /(?:使用|采用|基于|利用|通过|用|借助).{0,42}(?:开发|完成|实现|编写|搭建|构建|重构|维护|上线|部署|写|做|测试|优化|训练|处理|生成|分析|导出|转换|采集|清洗)|(?:独立|亲自|本人|我).{0,18}(?:开发|完成|实现|编写|搭建|维护|写了|做了|用过|使用过|负责)|(?:负责|独立完成|开发了|实现了|编写了|使用过|用过|做过)|\b(?:built|implemented|developed|maintained|used|wrote|deployed)\b/i;
+  /(?:使用|采用|基于|利用|通过|用|借助).{0,42}(?:开发|完成|实现|编写|搭建|构建|重构|维护|上线|部署|写|做|测试|优化|训练|处理|生成|配置|打包|搭了|编了|分析|导出|转换|采集|清洗)|(?:独立|亲自|本人|我).{0,18}(?:开发|完成|实现|编写|搭建|维护|写了|做了|用过|使用过|负责)|(?:负责|独立完成|开发了|实现了|编写了|使用过|用过|做过)|\b(?:built|implemented|developed|maintained|used|wrote|deployed)\b/i;
 
 function observation(sentence: string, skill: string, resume: boolean): Reason {
   if (nonAssertion.test(sentence)) return "hypothetical";
@@ -96,12 +97,15 @@ export function assessSkill(
     const named = mentionsSkill(source.text, skill);
     const reassign =
       !/[A-Za-z]/.test(source.text.normalize("NFKC")) &&
-      /(?:说错|更正|纠正|撤回|收回|写错|其实)/.test(source.text) &&
-      (other.test(source.text) ||
-        /并非我|不是我|技能|项目经历/.test(source.text));
+      ((/(?:说错|更正|纠正|撤回|收回|写错|其实)/.test(source.text) &&
+        (other.test(source.text) ||
+          /并非我|不是我|技能|项目经历/.test(source.text))) ||
+        (withdrawal.test(source.text) &&
+          /之前|上次|刚才|经历|技能|分工|两条|那块|说法/.test(source.text) &&
+          !/城市|薪资|双休|工作地点/.test(source.text)));
     if (
       !named &&
-      !(source.kind === "request" && fact.state === "supported" && reassign)
+      !(source.kind === "request" && fact.state !== "uncertain" && reassign)
     )
       continue;
     for (const match of source.text
@@ -114,7 +118,11 @@ export function assessSkill(
       if (named && !mentionsSkill(sentence, skill)) continue;
       if (
         !named &&
-        !(other.test(sentence) || /不是我|并非我|技能|项目经历/.test(sentence))
+        !(
+          other.test(sentence) ||
+          withdrawal.test(sentence) ||
+          /不是我|并非我|技能|项目经历/.test(sentence)
+        )
       )
         continue;
       let reason: Reason = named
@@ -163,15 +171,4 @@ export function assessSkill(
     }
   }
   return fact;
-}
-
-/** The positive evidence sentence must be fully visible. A clipped quote
- * could otherwise hide a teammate, hypothetical or negation prefix. */
-export function requirePublishedAction(
-  fact: SkillFact,
-  visible: boolean,
-): SkillFact {
-  return visible || fact.state !== "supported"
-    ? fact
-    : { skill: fact.skill, state: "uncertain", reason: "unpublished" };
 }

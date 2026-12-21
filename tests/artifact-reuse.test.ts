@@ -92,6 +92,12 @@ test("a clipped teammate sentence cannot support a reused personal skill", () =>
   source.result.artifact.skills = ["Java", "Vue"];
   assert.deepEqual(profileFacts(source, text)!.result.artifact.skills, ["Vue"]);
 });
+test("a fresh user denial vetoes an otherwise valid resume label", () => {
+  assert.deepEqual(
+    profileFacts(a, resumeText, "更正：我没用过 Vue。")!.result.artifact.skills,
+    [],
+  );
+});
 test("profile reuse strips goal advice and preserves only resume-supported fields with provenance", () => {
   const projected = profileFacts(a, resumeText)!;
   assert.ok(projected);

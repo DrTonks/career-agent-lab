@@ -157,6 +157,7 @@ export function workReceipt(
             "unknowns",
             "matchedSkills",
             "missingSkills",
+            "unverifiedSkills",
             "overlap",
           ]),
         ),

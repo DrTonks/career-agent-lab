@@ -1514,11 +1514,16 @@ export class Runtime {
       for (const a of this.store.artifacts(r.id)) {
         if (
           r.constraintVersion === run.constraintVersion &&
+          r.request.request === run.request.request &&
           a.result.status === "succeeded"
         )
           latest.set(a.expert, a);
         else {
-          const facts = profileFacts(a, run.request.resumeText);
+          const facts = profileFacts(
+            a,
+            run.request.resumeText,
+            run.request.request,
+          );
           if (facts) latest.set("profile", facts);
         }
       }

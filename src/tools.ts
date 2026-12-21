@@ -19,6 +19,12 @@ import { Store } from "./storage.js";
 import { Knowledge, jobConstraintCheck } from "./retrieval.js";
 import { hash } from "./config.js";
 import {
+  assessSkill,
+  skillKey,
+  type SkillSource,
+  type SkillFact,
+} from "./skill-facts.js";
+import {
   InputHistoryTools,
   HistoryList,
   HistoryRead,
@@ -833,44 +839,65 @@ export class DomainTools {
         },
         jobs_check: {
           description:
-            "Validate candidate hard constraints and compute observed skill overlap. Use jobId values from jobs_search; job:<id> is also accepted.",
+            "Check hard constraints and personal practice for skills on authorized jobs. observedSkills are suggestions only. missingSkills requires explicit denial, unverifiedSkills needs clarification. Read original user evidence before citing. Use jobId values from jobs_search; job:<id> is also accepted.",
           schema: z
             .object({
               jobIds: z.array(z.string()).min(1).max(15),
               observedSkills: z.array(z.string()).max(60),
             })
             .strict(),
-          execute: ({ jobIds, observedSkills }) => ({
-            dataScope: {
-              source: knowledge.data.source,
-              recruitmentStatus:
-                knowledge.data.source === "synthetic"
-                  ? "not_applicable"
-                  : "not_verified",
-            },
-            results: jobIds.map((value: string) => {
+          execute: ({ jobIds, observedSkills }) => {
+            const jobs = (jobIds as string[]).map((value: string) => {
               const id = value.replace(/^job:/, "");
               this.assertEvidence([`job:${id}`]);
-              const job = knowledge.data.jobs.find((j) => j.id === id)!;
-              const user = new Set(
-                observedSkills.map((s: string) => s.toLowerCase()),
-              );
-              const matches = job.skills.filter((s) =>
-                user.has(s.toLowerCase()),
-              );
-              return {
-                id,
-                ...jobConstraintCheck(job, run.request.constraints),
-                matchedSkills: matches,
-                missingSkills: job.skills.filter(
-                  (s) => !user.has(s.toLowerCase()),
-                ),
-                overlap: job.skills.length
-                  ? matches.length / job.skills.length
-                  : null,
-              };
-            }),
-          }),
+              return knowledge.data.jobs.find((j) => j.id === id)!;
+            });
+            const sources = this.skillSources();
+            const proposed = new Set(observedSkills.map(skillKey));
+            // Only inspect skills actually on the authorized jobs. Model input
+            // cannot inject labels or suppress negative evidence by omission.
+            const labels = new Map<string, string>();
+            for (const job of jobs)
+              for (const s of job.skills) labels.set(skillKey(s), s);
+            const facts = new Map(
+              [...labels].map(([key, skill]) => [
+                key,
+                {
+                  ...assessSkill(skill, sources),
+                  proposed: proposed.has(key),
+                },
+              ]),
+            );
+            return {
+              dataScope: {
+                source: knowledge.data.source,
+                recruitmentStatus:
+                  knowledge.data.source === "synthetic"
+                    ? "not_applicable"
+                    : "not_verified",
+              },
+              skillFacts: [...facts.values()],
+              interpretation:
+                "Snapshot calculation only. Read the original source before citing. Supported means reported practice, not proficiency. Unknown or unverified is not a gap.",
+              results: jobs.map((job) => {
+                const byState = (state: SkillFact["state"]) =>
+                  job.skills.filter(
+                    (s) => facts.get(skillKey(s))?.state === state,
+                  );
+                const matches = byState("supported");
+                return {
+                  id: job.id,
+                  ...jobConstraintCheck(job, run.request.constraints),
+                  matchedSkills: matches,
+                  missingSkills: byState("denied"),
+                  unverifiedSkills: byState("uncertain"),
+                  overlap: job.skills.length
+                    ? matches.length / job.skills.length
+                    : null,
+                };
+              }),
+            };
+          },
         },
       });
     if (role === "path")
@@ -1173,6 +1200,83 @@ export class DomainTools {
     if (Array.isArray(value)) value.forEach((x) => this.remember(x));
     else Object.values(value).forEach((x) => this.remember(x));
   }
+  /** Deterministic input for cached tool results. Never infer user practice
+   * from model proposals, the target JD, recalled memory or assistant text. */
+  private skillSources(): SkillSource[] {
+    const { run } = this;
+    const resume: SkillSource = {
+      kind: "resume",
+      sourceId: `input:${run.id}:resume`,
+      text: run.request.resumeText,
+    };
+    if (!run.continuation)
+      return [
+        resume,
+        {
+          kind: "request",
+          sourceId: `input:${run.id}:request`,
+          text: run.request.request,
+        },
+      ];
+    const turns = this.history.timeline().turns;
+    // A materially different replacement starts a new resume context. Resending
+    // the same bytes must not silently erase an intervening user denial.
+    const start = turns.findLastIndex(
+      (t, i) =>
+        i === 0 ||
+        (t.resumeReplaced && t.resumeHash !== turns[i - 1]!.resumeHash),
+    );
+    return [
+      resume,
+      ...turns.slice(start).map((t) => ({
+        kind: "request" as const,
+        sourceId:
+          t.runId === run.id && t.text === run.request.request
+            ? `input:${run.id}:request`
+            : t.sourceId,
+        text: t.text,
+      })),
+    ];
+  }
+
+  private profileSkills(skills: string[], published: string[]) {
+    const sources = this.skillSources();
+    return [...new Map(skills.map((s) => [skillKey(s), s.trim()])).values()]
+      .filter(Boolean)
+      .map((skill) => {
+        const fact = assessSkill(skill, sources);
+        const source = sources.find((s) => s.sourceId === fact.sourceId);
+        if (!source || fact.offset === undefined || fact.length === undefined)
+          return fact;
+        const sentence = source.text.slice(
+          fact.offset,
+          fact.offset + fact.length,
+        );
+        const grant = published
+          .map((id) => this.seen.get(id))
+          .find((e) => {
+            if (!e || e.kind !== source.kind || !supportsQuote(e, sentence))
+              return false;
+            if (e.id === source.sourceId) return true;
+            if (source.kind === "resume")
+              return (
+                /^resume:[1-9]\d*$/.test(e.id) &&
+                e.version === hash(source.text)
+              );
+            return (
+              source.sourceId === `input:${this.run.id}:request` &&
+              e.id ===
+                `input:${this.run.id}:turn:${this.run.inputVersion ?? 0}:request`
+            );
+          });
+        if (grant) return { ...fact, evidenceId: grant.id };
+        return {
+          skill,
+          state: "uncertain",
+          reason: "unpublished",
+        } satisfies SkillFact;
+      });
+  }
   private get scoreStateKey() {
     return `execution:${this.stepId}:${this.role}:profile-score:`;
   }
@@ -1329,7 +1433,7 @@ export class DomainTools {
         throw new Error(
           "Scores must equal the profile_score tool output; call it first and preserve unknowns",
         );
-      z.array(z.string()).parse(a.skills);
+      const skills = z.array(z.string()).parse(a.skills);
       z.array(
         z.object({
           dimension: z.enum(Dimensions),
@@ -1348,6 +1452,11 @@ export class DomainTools {
               e.evidenceId,
             );
         });
+      const skillFacts = this.profileSkills(skills, r.evidenceIds);
+      a.skillFacts = skillFacts;
+      a.skills = skillFacts
+        .filter((f) => f.state === "supported")
+        .map((f) => f.skill);
     } else if (this.role === "match") {
       const jobs = z
         .array(

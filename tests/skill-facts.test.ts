@@ -51,6 +51,19 @@ test("time-qualified practice can supersede a past denial, recipients are not ne
     "uncertain",
   );
 });
+test("suspending a disputed claim pauses credit even when the reply omits the keyword", () => {
+  const prior = "我用 Vue 开发界面。";
+  for (const msg of [
+    "Vue 经历我不能确认，先别作为我的技能。",
+    "上次那块是搭档做的，不要算给我。",
+  ])
+    assert.equal(check("Vue", prior, msg).state, "uncertain");
+  assert.equal(check("Vue", prior, "撤回上次的城市限制").state, "supported");
+  assert.equal(
+    check("Vue", prior, "我没用过 Vue。", "刚才说法有问题，两条都搁置。").state,
+    "uncertain",
+  );
+});
 test("new evidence can withdraw, contradict or explicitly correct a skill claim", () => {
   const text = "我使用 Java 编写接口。我用 Vue 实现了表单。";
   const correction = "更正，Java 接口是队友开发的。";

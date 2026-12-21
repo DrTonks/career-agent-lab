@@ -8,6 +8,7 @@ import { assessSkill } from "./skill-facts.js";
 export function profileFacts(
   source: Artifact,
   resumeText: string,
+  currentRequest = "",
 ): Artifact | undefined {
   if (
     source.expert !== "profile" ||
@@ -48,7 +49,10 @@ export function profileFacts(
     .map((skill) => {
       const fact = assessSkill(skill, [
         { sourceId: "resume", kind: "resume", text: resumeText },
+        { sourceId: "current", kind: "request", text: currentRequest },
       ]);
+      // A current correction can veto reuse, never authorize a new citation.
+      if (fact.sourceId !== "resume") return undefined;
       const sentence = resumeText.slice(
         fact.offset ?? 0,
         (fact.offset ?? 0) + (fact.length ?? 0),
