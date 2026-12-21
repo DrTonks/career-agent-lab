@@ -84,6 +84,14 @@ test("reusing a JavaScript resume never adds Java from a substring", () => {
   ]);
 });
 
+test("a clipped teammate sentence cannot support a reused personal skill", () => {
+  const source = structuredClone(a);
+  const text = "队友负责后端，使用 Java 开发接口。我用 Vue 完成表单。";
+  source.publishedEvidence![0]!.text = text.slice(text.indexOf("使用"));
+  source.publishedEvidence![0]!.version = hash(text);
+  source.result.artifact.skills = ["Java", "Vue"];
+  assert.deepEqual(profileFacts(source, text)!.result.artifact.skills, ["Vue"]);
+});
 test("profile reuse strips goal advice and preserves only resume-supported fields with provenance", () => {
   const projected = profileFacts(a, resumeText)!;
   assert.ok(projected);

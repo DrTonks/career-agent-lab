@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Artifact, Dimensions } from "./contracts.js";
 import { hash } from "./config.js";
 import { supportsQuote } from "./evidence.js";
-import { mentionsSkill } from "./skill-mention.js";
+import { assessSkill } from "./skill-facts.js";
 
 /** Project only resume-supported profile fields; never carry old goal advice. */
 export function profileFacts(
@@ -44,6 +44,19 @@ export function profileFacts(
   // published passages even when no dimension was assigned to them.
   const evidenceIds = [...new Set(published.map((e) => e.id))];
   const supported = new Set(citations.map((e) => e.dimension));
+  const skillFacts = parsed.data.skills
+    .map((skill) => {
+      const fact = assessSkill(skill, [
+        { sourceId: "resume", kind: "resume", text: resumeText },
+      ]);
+      const sentence = resumeText.slice(
+        fact.offset ?? 0,
+        (fact.offset ?? 0) + (fact.length ?? 0),
+      );
+      const grant = published.find((e) => supportsQuote(e, sentence));
+      return grant ? { ...fact, evidenceId: grant.id } : undefined;
+    })
+    .filter((f) => f !== undefined);
   return {
     ...source,
     id: `${source.id}:resume-facts-v2`,
@@ -56,7 +69,7 @@ export function profileFacts(
         "保留同一简历已核验的画像事实与描述性分数；旧目标建议和岗位结论未沿用。",
       evidenceIds,
       unknowns: [
-        "技能名仅表示原文提及，须阅读上下文核对否定表述和本人经历。判断缺失前须读取当前简历。原文旧偏好不是本轮约束，当前职业目标需重新判断",
+        "技能仅保留有本人实践表述的候选，未独立核实熟练程度。判断缺失前须读取当前简历。原文旧偏好不是本轮约束，当前职业目标需重新判断",
       ],
       conflicts: [],
       nextActions: ["依据当前约束重新匹配岗位和路径"],
@@ -67,11 +80,10 @@ export function profileFacts(
             supported.has(d) ? parsed.data.scores[d] : null,
           ]),
         ),
-        skills: parsed.data.skills.filter((s) =>
-          published.some((e) =>
-            (e.readTexts ?? [e.text]).some((text) => mentionsSkill(text, s)),
-          ),
-        ),
+        skills: skillFacts
+          .filter((f) => f.state === "supported")
+          .map((f) => f.skill),
+        skillFacts,
         evidence: citations,
         scoringVersion:
           typeof source.result.artifact.scoringVersion === "string"
