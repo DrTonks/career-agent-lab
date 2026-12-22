@@ -58,6 +58,7 @@ import {
 } from "./failures.js";
 import { historicalReviewArtifacts } from "./historical-review.js";
 import { profileFacts } from "./artifact-reuse.js";
+import { projectNames } from "./project-skills.js";
 import {
   continuationContext,
   followUpInput,
@@ -1506,6 +1507,8 @@ export class Runtime {
           r.configHash === run.configHash &&
           r.memorySnapshot === this.store.memorySignature(run.request.userId) &&
           r.request.resumeText === run.request.resumeText &&
+          hash(r.request.projectNames ?? []) ===
+            hash(run.request.projectNames ?? []) &&
           ["succeeded", "partial"].includes(r.status),
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -1518,7 +1521,11 @@ export class Runtime {
           a.result.status === "succeeded"
         )
           latest.set(a.expert, a);
-        else {
+        // A resume-only projection cannot safely carry project-specific
+        // corrections. Recompute the ledger on any changed task or filter.
+        else if (
+          !projectNames(run.request.resumeText, run.request.projectNames).length
+        ) {
           const facts = profileFacts(
             a,
             run.request.resumeText,
@@ -1740,6 +1747,9 @@ export class Runtime {
       objective: step.objective,
       reviewContext: expertReviewContext(this.reviewContext, step.expert),
       userRequest: run.request.request,
+      ...(run.request.projectNames?.length
+        ? { projectNames: run.request.projectNames }
+        : {}),
       inputHistory: tools.historyContext(),
       continuation: continuationContext(run, step.expert),
       constraints: run.request.constraints,

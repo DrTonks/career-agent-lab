@@ -68,8 +68,137 @@ async function check(
     }[];
     skillFacts: { skill: string; sourceId?: string; reason: string }[];
   };
-  return { ...result.results[0]!, facts: result.skillFacts };
+  const details = result as typeof result & {
+    projectSkillFacts: { project: string; state: string }[];
+    suggestedClarification?: { project: string; replies: { yes: string } };
+  };
+  return {
+    ...result.results[0]!,
+    facts: result.skillFacts,
+    projects: details.projectSkillFacts,
+    question: details.suggestedClarification,
+  };
 }
+
+test("jobs_check keeps other projects after a child correction and asks a scoped question", async () => {
+  const f = fixture();
+  try {
+    const r = f.rt.create({
+      userId: "u",
+      conversationId: "test",
+      request: "匹配",
+      resumeText: "课设我用 Vue 做了表单。实习我用 Vue 做了页面。",
+      projectNames: ["课设", "实习"],
+    });
+    const child = f.reply(r, "更正，实习中我没用过 Vue。");
+    const after = await check(f.tools("match", child));
+    assert.deepEqual(after.matchedSkills, ["Vue"]);
+    assert.deepEqual(
+      after.projects?.map((x) => [x.project, x.state]),
+      [
+        ["课设", "supported"],
+        ["实习", "denied"],
+      ],
+    );
+    const pending = f.reply(child, "更正，课设的 Vue 是队友负责的。");
+    const uncertain = await check(f.tools("match", pending));
+    assert.deepEqual(uncertain.matchedSkills, []);
+    assert.equal(uncertain.question?.project, "课设");
+    const confirmed = f.reply(pending, uncertain.question!.replies.yes);
+    assert.deepEqual((await check(f.tools("match", confirmed))).matchedSkills, [
+      "Vue",
+    ]);
+    const replacement = f.reply(confirmed, "匹配", "另一个项目仅列出 Git。");
+    assert.equal(replacement.request.projectNames, undefined);
+    assert.deepEqual((await check(f.tools("match", replacement))).projects, []);
+    await assert.rejects(
+      check(f.tools("match", child)),
+      /Conversation input changed/,
+    );
+  } finally {
+    f.store.close();
+  }
+});
+
+test("profile claims need the exact read and published source, and the server owns the resulting ledger", async () => {
+  for (const [publish, quote, passes] of [
+    [true, "【课设】我改了 Vue 的指令", true],
+    [false, "【课设】我改了 Vue 的指令", false],
+    [true, "我改了 Vue 的指令", false],
+  ] as const) {
+    const f = fixture();
+    try {
+      const r = f.create(
+        "【课设】我改了 Vue 的指令。\n【实习】队友用 Vue 实现页面。",
+      );
+      const t = f.tools("profile", r);
+      await t.invoke("resume_read", {}, "resume");
+      await t.invoke(
+        "expert_finish",
+        {
+          status: "needs_input",
+          summary: "请核实",
+          evidenceIds: publish ? ["resume:1"] : [],
+          conflicts: [],
+          unknowns: ["分工"],
+          nextActions: [],
+          artifact: {
+            scores: Object.fromEntries(Dimensions.map((d) => [d, null])),
+            skills: ["Vue"],
+            evidence: [],
+            projectClaims: [
+              {
+                skill: "Vue",
+                project: "课设",
+                state: "supported",
+                sourceId: "resume:1",
+                quote,
+              },
+            ],
+            projectSkillFacts: [
+              { skill: "Vue", project: "实习", state: "supported" },
+            ],
+          },
+        },
+        "finish",
+      );
+      const a = t.result!.artifact;
+      assert.deepEqual(a.skills, passes ? ["Vue"] : []);
+      assert.equal(a.projectClaims, undefined);
+      const rows = a.projectSkillFacts as { project: string; state: string }[];
+      assert.deepEqual(
+        rows.filter((x) => x.state === "supported").map((x) => x.project),
+        passes ? ["课设"] : [],
+      );
+      if (!publish) assert.deepEqual(rows, []);
+      const match = new DomainTools(
+        "match",
+        r,
+        "match",
+        f.store,
+        knowledge,
+        [
+          {
+            id: "profile",
+            runId: r.id,
+            stepId: "profile",
+            expert: "profile",
+            version: 1,
+            result: t.result!,
+            publishedEvidence: publish ? [t.seen.get("resume:1")!] : [],
+          },
+        ],
+        new AbortController().signal,
+      );
+      assert.deepEqual(
+        (await check(match)).matchedSkills,
+        passes ? ["Vue"] : [],
+      );
+    } finally {
+      f.store.close();
+    }
+  }
+});
 
 test("job overlap cannot be manufactured with tool arguments, constraints or an unverified teammate", async () => {
   const f = fixture();

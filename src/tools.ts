@@ -19,7 +19,14 @@ import { Store } from "./storage.js";
 import { Knowledge, jobConstraintCheck } from "./retrieval.js";
 import { hash } from "./config.js";
 import {
-  assessSkill,
+  projectNames,
+  inspectProjects,
+  projectVerdict,
+  projectQuestion,
+  ProjectClaim,
+  type ProjectFact,
+} from "./project-skills.js";
+import {
   skillQuestion,
   skillKey,
   type SkillSource,
@@ -161,6 +168,7 @@ export class DomainTools {
             ),
           ),
           skills: z.array(z.string()),
+          projectClaims: z.array(ProjectClaim).max(80).optional(),
           evidence: z.array(
             z.object({
               dimension: z.enum(Dimensions),
@@ -860,11 +868,59 @@ export class DomainTools {
             const labels = new Map<string, string>();
             for (const job of jobs)
               for (const s of job.skills) labels.set(skillKey(s), s);
+            const names = projectNames(
+              run.request.resumeText,
+              run.request.projectNames,
+            );
+            const claims: ProjectClaim[] = [];
+            // Only borrow evidence-backed spans from this run's profile. The
+            // match tool recomputes scope and chronology even for a dependency.
+            for (const a of inputs) {
+              if (
+                a.expert !== "profile" ||
+                a.runId !== run.id ||
+                a.result.status === "failed"
+              )
+                continue;
+              const rows = a.result.artifact.projectSkillFacts;
+              if (!Array.isArray(rows)) continue;
+              for (const row of rows) {
+                if (!row || row.validation !== "grounded") continue;
+                const source = sources.find((s) => s.sourceId === row.sourceId);
+                if (
+                  !source ||
+                  !Number.isInteger(row.offset) ||
+                  !Number.isInteger(row.length)
+                )
+                  continue;
+                const claim = ProjectClaim.safeParse({
+                  skill: row.skill,
+                  project: row.project,
+                  state: row.state,
+                  sourceId: row.evidenceId,
+                  quote: source.text.slice(row.offset, row.offset + row.length),
+                });
+                if (claim.success)
+                  claims.push(
+                    ...this.authorizedProjectClaims(
+                      sources,
+                      [claim.data],
+                      a.publishedEvidence ?? [],
+                    ),
+                  );
+              }
+            }
+            const ledger = new Map(
+              [...labels].map(([key, skill]) => [
+                key,
+                inspectProjects(skill, names, sources, claims),
+              ]),
+            );
             const facts = new Map(
               [...labels].map(([key, skill]) => [
                 key,
                 {
-                  ...assessSkill(skill, sources),
+                  ...projectVerdict(skill, sources, ledger.get(key)!),
                   proposed: proposed.has(key),
                 },
               ]),
@@ -883,13 +939,29 @@ export class DomainTools {
                   f.state === "uncertain" &&
                   ![
                     "no_evidence",
+                    "project_only_denial",
                     "withdrawn",
                     "user_deferred",
                     "hypothetical",
                   ].includes(f.reason),
               )
               .map(([key, f]) => ({
-                prompt: skillQuestion(f.skill),
+                prompt: (() => {
+                  const row = ledger
+                    .get(key)
+                    ?.find(
+                      (r) =>
+                        r.state === "uncertain" &&
+                        ![
+                          "user_deferred",
+                          "withdrawn",
+                          "hypothetical",
+                        ].includes(r.reason),
+                    );
+                  return row
+                    ? projectQuestion(f.skill, row.project)
+                    : skillQuestion(f.skill);
+                })(),
                 affected: eligibleSkills.filter((s) => s.has(key)).length,
               }))
               .filter((x) => x.prompt && x.affected > 0)
@@ -904,6 +976,7 @@ export class DomainTools {
                     : "not_verified",
               },
               skillFacts: [...facts.values()],
+              projectSkillFacts: [...ledger.values()].flat(),
               interpretation:
                 "Snapshot calculation only. Read the original source before citing. Supported means reported practice, not proficiency. Unknown or unverified is not a gap.",
               results: jobs.map((job, index) => {
@@ -1266,36 +1339,98 @@ export class DomainTools {
     ];
   }
 
-  private profileSkills(skills: string[], published: string[]) {
+  private authorizedProjectClaims(
+    sources: SkillSource[],
+    claims: readonly ProjectClaim[],
+    grants: readonly Evidence[],
+  ) {
+    const clean: ProjectClaim[] = [];
+    for (const c of claims) {
+      const e = grants.find((e) => e.id === c.sourceId);
+      if (
+        !e ||
+        !["resume", "request"].includes(e.kind) ||
+        !supportsQuote(e, c.quote)
+      )
+        continue;
+      const source = sources.find(
+        (s) =>
+          s.sourceId === c.sourceId ||
+          (s.kind === "request" &&
+            e.kind === "request" &&
+            s.sourceId === `input:${this.run.id}:request` &&
+            e.id ===
+              `input:${this.run.id}:turn:${this.run.inputVersion ?? 0}:request`) ||
+          (s.kind === "resume" &&
+            e.kind === "resume" &&
+            /^resume:[1-9]\d*$/.test(e.id) &&
+            e.version === hash(s.text)),
+      );
+      if (source?.text.includes(c.quote))
+        clean.push({ ...c, sourceId: source.sourceId });
+    }
+    return clean;
+  }
+
+  private profileSkills(
+    skills: string[],
+    published: string[],
+    claims: ProjectClaim[],
+  ) {
     const sources = this.skillSources();
-    return [...new Map(skills.map((s) => [skillKey(s), s.trim()])).values()]
+    const names = projectNames(
+      this.run.request.resumeText,
+      this.run.request.projectNames,
+    );
+    const evidence = published
+      .map((id) => this.seen.get(id))
+      .filter((e) => e !== undefined);
+    const proposals = this.authorizedProjectClaims(sources, claims, evidence);
+    const projectFacts: (ProjectFact & { evidenceId: string })[] = [];
+    const grantFor = (fact: SkillFact) => {
+      const source = sources.find((s) => s.sourceId === fact.sourceId);
+      if (!source || fact.offset === undefined || fact.length === undefined)
+        return;
+      const sentence = source.text.slice(
+        fact.offset,
+        fact.offset + fact.length,
+      );
+      return evidence.find((e) => {
+        if (e.kind !== source.kind || !supportsQuote(e, sentence)) return false;
+        if (e.id === source.sourceId) return true;
+        if (source.kind === "resume")
+          return (
+            /^resume:[1-9]\d*$/.test(e.id) && e.version === hash(source.text)
+          );
+        return (
+          source.sourceId === `input:${this.run.id}:request` &&
+          e.id ===
+            `input:${this.run.id}:turn:${this.run.inputVersion ?? 0}:request`
+        );
+      });
+    };
+    const facts = [
+      ...new Map(skills.map((s) => [skillKey(s), s.trim()])).values(),
+    ]
       .filter(Boolean)
       .map((skill) => {
-        const fact = assessSkill(skill, sources);
-        const source = sources.find((s) => s.sourceId === fact.sourceId);
-        if (!source || fact.offset === undefined || fact.length === undefined)
-          return fact;
-        const sentence = source.text.slice(
-          fact.offset,
-          fact.offset + fact.length,
-        );
-        const grant = published
-          .map((id) => this.seen.get(id))
-          .find((e) => {
-            if (!e || e.kind !== source.kind || !supportsQuote(e, sentence))
-              return false;
-            if (e.id === source.sourceId) return true;
-            if (source.kind === "resume")
-              return (
-                /^resume:[1-9]\d*$/.test(e.id) &&
-                e.version === hash(source.text)
-              );
-            return (
-              source.sourceId === `input:${this.run.id}:request` &&
-              e.id ===
-                `input:${this.run.id}:turn:${this.run.inputVersion ?? 0}:request`
-            );
-          });
+        const rows = inspectProjects(skill, names, sources, proposals);
+        const publishedRows: ProjectFact[] = [];
+        for (const row of rows) {
+          const grant = grantFor(row);
+          if (grant) {
+            publishedRows.push(row);
+            projectFacts.push({ ...row, evidenceId: grant.id });
+          }
+        }
+        const result = projectVerdict(skill, sources, rows);
+        // A second supporting project can be published even if the first wasn't read.
+        const fact =
+          result.state === "supported" && !grantFor(result)
+            ? (publishedRows.find((r) => r.state === "supported") ?? result)
+            : result;
+        if (!fact.sourceId) return fact;
+        const grant = grantFor(fact);
         if (grant) return { ...fact, evidenceId: grant.id };
         return {
           skill,
@@ -1303,6 +1438,7 @@ export class DomainTools {
           reason: "unpublished",
         } satisfies SkillFact;
       });
+    return { facts, projectFacts };
   }
   private get scoreStateKey() {
     return `execution:${this.stepId}:${this.role}:profile-score:`;
@@ -1479,7 +1615,17 @@ export class DomainTools {
               e.evidenceId,
             );
         });
-      const skillFacts = this.profileSkills(skills, r.evidenceIds);
+      const claims = z
+        .array(ProjectClaim)
+        .max(80)
+        .parse(a.projectClaims ?? []);
+      const { facts: skillFacts, projectFacts } = this.profileSkills(
+        skills,
+        r.evidenceIds,
+        claims,
+      );
+      delete a.projectClaims;
+      a.projectSkillFacts = projectFacts;
       a.skillFacts = skillFacts;
       a.skills = skillFacts
         .filter((f) => f.state === "supported")

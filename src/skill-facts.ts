@@ -20,6 +20,7 @@ type Reason =
   | "conflict"
   | "withdrawn"
   | "unresolved_correction"
+  | "project_only_denial"
   | "no_evidence"
   | "unpublished";
 export interface SkillFact {

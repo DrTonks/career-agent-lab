@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProjectNames } from "./project-skills.js";
 import { CurrentAssessment } from "./current-assessment.js";
 
 export const Roles = ["profile", "match", "path", "report"] as const;
@@ -43,6 +44,7 @@ export const Request = z
     conversationId: z.string().min(1).max(128),
     request: z.string().min(1).max(40000),
     resumeText: z.string().max(150000).default(""),
+    projectNames: ProjectNames.optional(),
     constraints: Constraints.default({
       cities: [],
       skills: [],

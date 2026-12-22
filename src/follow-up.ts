@@ -69,6 +69,12 @@ export function followUpInput(
         ? `此前用户任务及陈述（历史，本轮明确更正优先）：\n${parent.request.request}\n\n本轮用户回复：\n${reply.reply}`
         : reply.reply,
     resumeText: reply.resumeText ?? parent.request.resumeText,
+    // An explicit label set is scoped to one resume snapshot.
+    ...(parent.request.projectNames &&
+    reply.resumeText !== undefined &&
+    reply.resumeText !== parent.request.resumeText
+      ? { projectNames: undefined }
+      : {}),
     constraints: reply.constraints ?? parent.request.constraints,
   });
   const questions: Continuation["questions"] = [];
