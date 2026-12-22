@@ -174,6 +174,49 @@ test("retain a scoped action following a locative prefix", () => {
   assert.equal(r[0]!.length, "课设中，我用 Vue 做了登录页".length);
 });
 
+test("all deliverables is not all projects, and unattributed contradictory updates require clarification", () => {
+  check(
+    src(
+      "课设我用 Vue 实现表单。实习我没用过 Vue。",
+      "这些表单都是我用 Vue 写的。",
+    ),
+    ["supported", "denied"],
+    "supported",
+  );
+  check(
+    src(both, "这两段介绍都先拿掉，分工还要确认。"),
+    ["uncertain", "uncertain"],
+    "uncertain",
+  );
+  check(
+    src(
+      "课设我没用过 Vue。实习我没用过 Vue。",
+      "找到一份我用 Vue 写的原型。肯定是其中一个，我分不清了。",
+    ),
+    ["uncertain", "uncertain"],
+    "uncertain",
+  );
+  const abbreviated = src(
+    "校园工具箱，我没用过 Vue。课程卡片，我用 Vue 写了页面。",
+    "工具箱改版时我用 Vue 做了新页面。",
+  );
+  assert.deepEqual(
+    projectSkillFacts("Vue", ["校园工具箱", "课程卡片"], abbreviated).map(
+      (t) => t.state,
+    ),
+    ["supported", "supported"],
+  );
+  const same = src(
+    "校园工具箱，我没用过 Vue。课程工具箱，我没用过 Vue。",
+    "工具箱那边我用 Vue 写了一个页面。",
+  );
+  assert.ok(
+    projectSkillFacts("Vue", ["校园工具箱", "课程工具箱"], same).every(
+      (t) => t.state !== "supported",
+    ),
+  );
+});
+
 test("promote only a grounded unfamiliar action. Reject stale, misplaced and cropped claims", () => {
   const quote = "课设我改了 Vue 的指令";
   const p: Proposal = { project: "课设", state: "supported", turn: 0, quote };

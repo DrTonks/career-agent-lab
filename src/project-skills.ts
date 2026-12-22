@@ -35,7 +35,7 @@ const other =
 const caution =
   /想用|将会|可能|是否|能否|如果|例如|示例|假设|打算|计划|不确定|模[板版]|问号|要求|希望|准备|学习|在学|了解|考虑|教程|试试|[？?“”"]|\b(?:if|plan|example|learning)\b/i;
 const dispute =
-  /撤回|撤掉|收回|别算|待核实|待确认|(?:把|误).{0,18}写成|改掉|不算|记不清|不能确认|不确定|无法确认|暂[缓停]|作废|删掉|记混|搞混|弄混|记不准/;
+  /撤回|撤掉|收回|拿掉|别算|待核实|待确认|(?:把|误).{0,18}写成|改掉|不算|记不清|不能确认|不确定|无法确认|暂[缓停]|作废|删掉|记混|搞混|弄混|记不准/;
 const negative =
   /没(?:有)?(?:实际|亲自|真正|再|直接|独立)?(?:用|使用|做|接触|参与|写|碰|上手)|从未|未使用|未用过|没有.{0,12}经验|不曾用|不用过|没.{0,5}用过|并未|从来没|\b(?:never used|didn't use|did not use)\b/i;
 
@@ -131,6 +131,33 @@ function learnAliases(
       aliases.has(alias) && aliases.get(alias) !== value ? null : value,
     );
   }
+}
+
+// A shortened Chinese label is local to this utterance. Require a locative
+// marker, a single matching resume title, and at least three Han characters.
+// Never learn arbitrary model-supplied synonyms from the candidate itself.
+function shortNames(
+  text: string,
+  titles: readonly string[],
+  aliases: Map<string, string | null>,
+) {
+  const found = new Map(aliases);
+  for (const match of text.matchAll(
+    /(?:^|[。；;，,！!？?\r\n])\s*([\p{Script=Han}]{3,15}?)(?=那边|这边|那个|这个|改版时|项目中|里我|中我|上那个|我(?:还|也|没)|有一段)/gu,
+  )) {
+    const token = match[1]!;
+    if (
+      found.has(token) ||
+      /^(?:小程序|管理系统|后台系统|服务端|客户端|数据库|毕业设计|课程设计|实习项目|这个项目|另一个)$/.test(
+        token,
+      )
+    )
+      continue;
+    const owners = titles.filter((n) => n.includes(token));
+    if (owners.length === 1 && owners[0] !== token)
+      found.set(token, owners[0]!);
+  }
+  return found;
 }
 
 // Mask quoted speech before looking for a personal action. Keep the original
@@ -309,12 +336,14 @@ export function projectSkillFacts(
   let focus: string | undefined;
   for (const [turn, s] of sources.entries()) {
     learnAliases(s.text, labels, aliases);
-    const names = [...labels, ...aliases.keys()].sort(
+    const referents =
+      s.kind === "request" ? shortNames(s.text, order, aliases) : aliases;
+    const names = [...labels, ...referents.keys()].sort(
       (a, b) => b.length - a.length,
     );
     const resolveNames = (hits: readonly string[]) => [
       ...new Set(
-        hits.flatMap((h) => (aliases.has(h) ? (aliases.get(h) ?? []) : h)),
+        hits.flatMap((h) => (referents.has(h) ? (referents.get(h) ?? []) : h)),
       ),
     ];
     const active = resolveNames(namesIn(s.text, names));
@@ -344,20 +373,27 @@ export function projectSkillFacts(
               ? order[1]
               : undefined
           : undefined;
+      // "All the screens were drawn by me" quantifies deliverables. It
+      // cannot implicitly extend practice to two different projects.
       const all =
         !/(?:其中)?一个|之一/.test(text) &&
         (/所有项目|全部项目|从来没|从未|任何项目/.test(text) ||
           (list.length === 2 &&
-            /两个项目|这两(个|段)|两(?:边|处|套).{0,30}(?:撤回|收回|撤掉)|都(?:从)?(?:没|未|是我)/.test(
-              text,
-            )));
+            ((direct.length === 2 && /都|均|两者/.test(text)) ||
+              /两(?:个项目|段经历|段实习|次实习|个课设|个作业|个实习)|两(?:边|段|处|套).{0,30}(?:撤回|收回|撤掉|拿掉|都没|都未)/.test(
+                text,
+              ))));
       const target = explicit.length
         ? direct
         : ordinal
           ? [ordinal]
           : followUp && dispute.test(text) && !all
             ? [followUp]
-            : antecedent && /这个项目|该项目|这个经历|这段经历/.test(text)
+            : antecedent &&
+                (/这个项目|该项目|这个经历|这段经历/.test(text) ||
+                  /(?:我把|写到).{0,22}(?:经历|自己).{0,30}(?:有没有|不确定|没核实)/.test(
+                    text,
+                  ))
               ? [antecedent]
               : heading
                 ? [heading]
@@ -402,12 +438,19 @@ export function projectSkillFacts(
           }
         }
       }
+      const unresolved =
+        named &&
+        !target.length &&
+        performed(text, skill) &&
+        /(?:两|其中).{0,16}一个/.test(s.text) &&
+        /分不清|分不出|认不出|记不清|不确定|忘了|不记得/.test(s.text);
       const revision =
         s.kind === "request" &&
-        (changes.test(text) ||
+        (unresolved ||
+          changes.test(text) ||
           dispute.test(text) ||
           (other.test(text) && /有一?个项目|其中一|说错了/.test(text)) ||
-          /放错|已(?:经)?结束|第一次|做过了|确实|刚刚|现在|之后|又给|放假|暑假|寒假|开学|结束后|忘了|说不准|有没有|分不清/.test(
+          /改版时|放错|已(?:经)?结束|第一次|做过了|确实|刚刚|现在|之后|又给|放假|暑假|寒假|开学|结束后|忘了|说不准|有没有|分不清/.test(
             text,
           ));
       // Unspecified changes to a plan are not corrections of a prior action.
