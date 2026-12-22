@@ -4,7 +4,6 @@ import { ReplayProvider } from "../../src/providers.js";
 const [out, unit, fixture, mode] = process.argv.slice(2);
 if (!out || !unit || !fixture || !["crash", "recover"].includes(mode!))
   throw Error("Invalid worker arguments");
-if (mode === "recover") await new Promise((r) => setTimeout(r, 1300));
 const provider = new ReplayProvider(JSON.parse(readFileSync(fixture, "utf8")));
 if (mode === "crash")
   provider.complete = async () => {

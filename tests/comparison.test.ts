@@ -25,12 +25,23 @@ test("unified runtime records export through the conversation reviewer without r
     plan = prepareComparison(out, suite(), cfg());
   for (const unit of plan.units) {
     const replay = new ReplayProvider(comparisonReplies());
-    await executeComparisonUnit(out, unit.id, {
+    const done = await executeComparisonUnit(out, unit.id, {
       mode: "live",
       model: replay.model,
       complete: (messages, tools, signal, delta) =>
         replay.complete(messages, tools, signal, delta),
     });
+    assert.equal(
+      done.status,
+      "completed",
+      JSON.stringify({
+        unit: unit.id,
+        status: done.status,
+        reason: done.reason,
+        completed: done.completedTurns,
+      }),
+    );
+    assert.equal(done.completedTurns, 2);
   }
   const pair = resolve(out, "pairs/conversation-control-r0");
   const before = readFileSync(resolve(pair, "scenario.json"), "utf8");
@@ -65,7 +76,6 @@ const suite = () =>
 const cfg = () => ({
   ...config(),
   model: "fixture-replay-not-an-llm",
-  leaseTtlMs: 1000,
 });
 function call(name: string, args: unknown): { reply: ModelReply } {
   return {
@@ -262,6 +272,21 @@ test("actual process termination preserves an unknown request and resumes the sa
     if (mode === "crash") {
       assert.notEqual(child.status, 0);
       assert.match(child.stdout, /COMPARISON_ROOT_CREATED/);
+      // Only a dead worker's single orphan in this isolated database is
+      // expired. Live comparison turns use the default application lease.
+      const dead = new Store(
+        resolve(out, "pairs/conversation-control-r0/runs.sqlite"),
+      );
+      try {
+        const roots = dead.db.prepare("SELECT id FROM runs").all();
+        assert.equal(roots.length, 1);
+        const expired = dead.db
+          .prepare("UPDATE leases SET expires=? WHERE resource=?")
+          .run(Date.now() - 1, String(roots[0]!.id));
+        assert.equal(expired.changes, 1);
+      } finally {
+        dead.close();
+      }
     } else assert.equal(child.status, 0, child.stderr);
   }
   const store = new Store(
