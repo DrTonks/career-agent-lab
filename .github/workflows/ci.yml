@@ -10,6 +10,12 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+        # The pinned package bundles Linux CPU support. Its separate NuGet
+        # download only supplies GPU providers unused by this CPU runner.
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - name: Verify the bundled ONNX runtime
+        run: node -e "require('node:assert/strict').ok(require('onnxruntime-node').listSupportedBackends().some(b => b.name === 'cpu' && b.bundled))"
       - run: npm run check
       - run: npm run public:check
       - run: npm run format:check
