@@ -6,7 +6,7 @@ const runner = new BlindRunner(path!);
 await runner.execute(
   blindBundle,
   blindProvider(undefined, boundary),
-  { ...config(), model: "blind-fixture", leaseTtlMs: 600 },
+  { ...config(), model: "blind-fixture" },
   {
     afterReply: () => {
       if (boundary === "response") process.kill(process.pid, "SIGKILL");

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, cpSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { setTimeout } from "node:timers/promises";
 import { config, hash, ROOT } from "../src/config.js";
 import {
   reviewSchedule,
@@ -17,7 +16,7 @@ import { Store } from "../src/storage.js";
 import { Request } from "../src/contracts.js";
 import { loadDataset } from "../src/data.js";
 import { blindBundle, blindProvider } from "./fixtures/blind-provider.js";
-const cfg = { ...config(), model: "blind-fixture", leaseTtlMs: 600 };
+const cfg = { ...config(), model: "blind-fixture" };
 const root = resolve(ROOT, "var/tests");
 mkdirSync(root, { recursive: true });
 test("blind schedule reverses comparison positions and never injects provenance or other ratings", () => {
@@ -346,6 +345,33 @@ test("judge concurrent lease, cancellation and cumulative limits fail closed", a
     limited.close();
   }
 });
+test("an expired judge cannot renew or write after a new owner takes over", () => {
+  const path = resolve(
+    mkdtempSync(resolve(root, "blind-fencing-")),
+    "judge.sqlite",
+  );
+  const runner = new BlindRunner(path),
+    next = new BlindRunner(path);
+  const store = runner.store;
+  try {
+    store.lease("judge", "first", cfg.leaseTtlMs);
+    store.db
+      .prepare("UPDATE leases SET expires=? WHERE resource=?")
+      .run(Date.now() - 1, "judge");
+    assert.throws(
+      () => store.renewLease("judge", "first", cfg.leaseTtlMs),
+      /lease lost/,
+    );
+    assert.throws(() => store.assertLease("judge"), /lease lost/);
+    next.store.lease("judge", "next", cfg.leaseTtlMs);
+    assert.throws(() => store.assertLease("judge"), /lease lost/);
+    store.release("judge", "first");
+    assert.equal(store.ownsLease("judge", "next"), true);
+  } finally {
+    runner.close();
+    next.close();
+  }
+});
 for (const boundary of ["response", "stream", "partial"]) {
   test(`judge real process termination at ${boundary} preserves responses and unknown outcomes`, async () => {
     const dir = mkdtempSync(resolve(root, `blind-recovery-${boundary}-`)),
@@ -358,10 +384,15 @@ for (const boundary of ["response", "stream", "partial"]) {
     assert.equal(child.error, undefined);
     assert.notEqual(child.status, 0);
     assert.ok(!child.stderr.includes("Expected termination boundary"));
-    await setTimeout(700);
     const runner = new BlindRunner(path);
     let calls = 0;
     try {
+      // The worker has terminated. Expire just its orphaned lease in this
+      // private test database, leaving the live recovery TTL at its default.
+      const expired = runner.store.db
+        .prepare("UPDATE leases SET expires=? WHERE resource=?")
+        .run(Date.now() - 1, "judge");
+      assert.equal(expired.changes, 1);
       const before = runner.attempts();
       assert.equal(before.length, 1);
       assert.equal(
